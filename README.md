@@ -142,10 +142,6 @@ Agent prompts, tool schemas, and tool implementations live in [`src/app/agentCon
 
 The browser connects to OpenAI Realtime or AI Gateway using a short-lived credential. Tool calls run through the matching Next.js retrieval route to Elasticsearch. The handoff flow is approved excerpt → Next.js route → Workflow → Elasticsearch retrieval → AI Gateway generation → reviewed draft.
 
-## Core contributors
 
-- Noah MacCallum — [noahmacca](https://x.com/noahmacca)
-- Ilan Bigio — [ibigio](https://github.com/ibigio)
-- Matt Carl — application adaptations and Elastic integrations
 
 The responsive conversation shell fills the available viewport height. Conversation and diagnostics scroll independently; the message composer and connection controls remain visible. Logs use a side panel on wide screens and a dedicated view on narrow screens (toggle Logs off to return). Input autofocus is disabled so a phone keyboard only opens when requested.
