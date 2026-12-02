@@ -294,7 +294,7 @@ export class GatewayRealtimeTransport {
                 }
                 break
             case "response.cancel":
-                this.clearHeldAudio()
+                // Held audio may be the caller's interruption; stopPlayback decides whether to discard it.
                 command = { type: "response-cancel" }
                 break
             default:
@@ -313,9 +313,11 @@ export class GatewayRealtimeTransport {
         else this.session.stopPlayback()
     }
 
-    stopPlayback() {
-        this.clearHeldAudio()
+    /** Stop the reply. With keepInput, send the caller's held speech instead of discarding it. */
+    stopPlayback(keepInput = false) {
+        if (!keepInput) this.clearHeldAudio()
         this.stopAssistantOutput()
+        if (keepInput) void this.replayAudio()
     }
 
     private stopAssistantOutput() {

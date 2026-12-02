@@ -16,6 +16,8 @@ const HANDOFF_INTRODUCTION = "When a message begins with FedFlow handoff, its JS
 const VOICE_DRAIN_TIMEOUT_MS = 30_000
 const AUDIBLE_DRAIN_RECHECK_MS = 2_000
 const CALLER_INTERRUPTED = "The caller interrupted the outgoing reply."
+// Held push-to-talk audio replays slightly behind live input; let it finish before committing.
+const PTT_REPLAY_TAIL_MS = 400
 type DeferredVoiceSwitch = {
     manual: boolean
     responseId?: string
@@ -62,6 +64,8 @@ export function useRealtimeConnection({
     const routeAgentRef = useRef<string | null>(null)
     const modelRef = useRef<string | undefined>(undefined)
     const handoffRef = useRef<{ agent: string; context: VoiceHandoffContext } | null>(null)
+    // While the talk button is held: whether a reply was playing at press, and whether speech interrupted it.
+    const pttTalkRef = useRef<{ heldReply: boolean; heardSpeech: boolean } | null>(null)
     const [dataChannel, setDataChannel] = useState<RTCDataChannel | null>(null)
     const [localStream, setLocalStream] = useState<MediaStream | null>(null)
     const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null)
@@ -462,12 +466,14 @@ export function useRealtimeConnection({
                 : "Voice connection failed. Check your network and select Connect to retry.")
             disconnectFromRealtime()
         }
+        // The microphone is held during a reply; detected speech means the caller is interrupting.
         const handleBufferedSpeech = () => {
-            if (controller.signal.aborted || configuredPTTRef.current === true) return
-            responseCoordinatorRef.current?.noteNewSpeech()
-            if (pendingSwitchRef.current && !pendingSwitchRef.current.manual) {
-                cancelPendingVoiceSwitch("The caller began a new turn during the outgoing reply.")
+            if (controller.signal.aborted) return
+            if (configuredPTTRef.current === true) {
+                if (!pttTalkRef.current) return
+                pttTalkRef.current.heardSpeech = true
             }
+            interruptAssistantForSpeech()
         }
 
         try {
@@ -792,11 +798,35 @@ export function useRealtimeConnection({
         }
     }
 
-    // Push-to-talk handlers
+    // Stop the reply because the caller started talking, keeping their held words for the provider.
+    function interruptAssistantForSpeech() {
+        responseCoordinatorRef.current?.noteNewSpeech()
+        if (pendingSwitchRef.current && !pendingSwitchRef.current.manual) {
+            cancelPendingVoiceSwitch("The caller began a new turn during the outgoing reply.")
+        }
+        gatewayRef.current?.stopPlayback(true)
+        const direct = directPlaybackRef.current
+        const generatingId = direct.generating?.responseId
+        const wasReplying = Boolean(direct.generating) || direct.active.size > 0
+        direct.generating = null
+        responseCoordinatorRef.current?.interrupt()
+        if (generatingId) rememberDirectPlaybackEnd(generatingId, "cleared")
+        for (const responseId of direct.active) rememberDirectPlaybackEnd(responseId, "cleared")
+        direct.active.clear()
+        if (!gatewayRef.current && wasReplying) sendClientEvent({ type: "output_audio_buffer.clear" }, "caller interrupted playback")
+        directMicrophoneRef.current?.release()
+        finishVoiceSwitchIfDrained()
+    }
+
+    // Push-to-talk handlers: holding the button opens the microphone; only speech interrupts a reply.
     const handleTalkButtonDown = () => {
         if (!supportsPushToTalk || sessionStatus !== "CONNECTED" || dataChannel?.readyState !== "open") return
-        responseCoordinatorRef.current?.beginInput()
-        cancelAssistantSpeech()
+        const direct = directPlaybackRef.current
+        const heldReply = Boolean(direct.generating) || direct.active.size > 0
+        pttTalkRef.current = { heldReply, heardSpeech: false }
+        responseCoordinatorRef.current?.holdForInput()
+        // Buffer the caller's audio so the reply keeps playing until they actually speak.
+        if (heldReply) directMicrophoneRef.current?.hold()
 
         setIsPTTUserSpeaking(true)
         localStream?.getAudioTracks().forEach((track) => { track.enabled = true })
@@ -805,9 +835,25 @@ export function useRealtimeConnection({
 
     const handleTalkButtonUp = () => {
         if (!supportsPushToTalk || sessionStatus !== "CONNECTED" || dataChannel?.readyState !== "open" || !isPTTUserSpeaking) return
+        const talk = pttTalkRef.current
+        pttTalkRef.current = null
 
         setIsPTTUserSpeaking(false)
         localStream?.getAudioTracks().forEach((track) => { track.enabled = false })
+        if (talk?.heldReply && !talk.heardSpeech) {
+            // Nothing was said: leave the reply playing and drop the held silence.
+            directMicrophoneRef.current?.release(true)
+            responseCoordinatorRef.current?.discardInput()
+            sendClientEvent({ type: "input_audio_buffer.clear" }, "discard silent PTT")
+            responseCoordinatorRef.current?.flush()
+            return
+        }
+        if (talk?.heldReply) {
+            setTimeout(() => {
+                if (channelIsOpen()) sendClientEvent({ type: "input_audio_buffer.commit" }, "commit PTT")
+            }, PTT_REPLAY_TAIL_MS)
+            return
+        }
         sendClientEvent({ type: "input_audio_buffer.commit" }, "commit PTT")
     }
 

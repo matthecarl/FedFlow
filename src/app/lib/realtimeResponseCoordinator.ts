@@ -37,6 +37,11 @@ export class RealtimeResponseCoordinator {
         else this.noteNewSpeech()
     }
 
+    /** Wait for caller input (push-to-talk held) without cancelling the current reply. */
+    holdForInput() {
+        this.inputPending = true
+    }
+
     noteNewSpeech() {
         if (this.active) this.active.supersededByVoice = true
     }

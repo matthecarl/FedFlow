@@ -308,6 +308,19 @@ test("Gateway pauses microphone replay when another response starts and resumes 
     assert.deepEqual(audioFrames(sent), ["overlap-start", "overlap-end", "second-overlap"])
 })
 
+test("Gateway sends held speech immediately when the caller interrupts the reply", async () => {
+    const { transport, sent, status, receive, capture } = gatewayFixture()
+    status("connected")
+    receive({ type: "response-created", responseId: "speaking" })
+    capture("caller-interrupts")
+    await waitForReplay()
+    assert.deepEqual(audioFrames(sent), [])
+    transport.stopPlayback(true)
+    transport.send({ type: "response.cancel" })
+    await waitForReplay()
+    assert.deepEqual(audioFrames(sent), ["caller-interrupts"])
+})
+
 test("Gateway discards held audio on explicit interruption or disconnect", async () => {
     const { transport, sent, status, receive, capture, playback } = gatewayFixture()
     status("connected")

@@ -610,7 +610,7 @@ function voiceTransferFixture() {
         setSelectedAgentName: (name) => { props.selectedAgentName = name },
         autoConnect: false,
     }
-    let refIndex = 0, stateIndex = 0, serverHandler, receiveDirect, receiveGateway, notifyGatewayPlayback, notifyGatewayBufferedSpeech
+    let refIndex = 0, stateIndex = 0, serverHandler, receiveDirect, receiveGateway, notifyGatewayPlayback, notifyGatewayBufferedSpeech, notifyDirectBufferedSpeech
     const timers = new Map()
     let timerId = 0
     const directTrack = { stop: () => { events.push("stop direct microphone") } }
@@ -670,11 +670,13 @@ function voiceTransferFixture() {
                     }
                     send(event) { gatewayMessages.push(event) }
                     startCapture() { events.push("start gateway capture") }
+                    stopPlayback(keepInput) { events.push(keepInput ? "stop gateway playback, keep input" : "stop gateway playback") }
                     close() { events.push("close gateway") }
                 },
             },
-            "@/app/lib/realtimeConnection": { createRealtimeConnection: async (_token, _audio, _model, _signal, onMessage) => {
+            "@/app/lib/realtimeConnection": { createRealtimeConnection: async (_token, _audio, _model, _signal, onMessage, _remote, _stage, onBufferedSpeech) => {
                 receiveDirect = (event) => onMessage({ data: JSON.stringify(event) })
+                notifyDirectBufferedSpeech = onBufferedSpeech
                 return {
                     pc: { addEventListener() {}, getSenders: () => [{ track: directTrack }], close() { events.push("close direct") } },
                     dc: {
@@ -739,14 +741,84 @@ function voiceTransferFixture() {
         direct: (message) => receiveDirect(message),
         gateway: (message) => receiveGateway(message),
         gatewayBufferedSpeech: () => notifyGatewayBufferedSpeech(),
+        directBufferedSpeech: () => notifyDirectBufferedSpeech(),
         gatewayPlayback: (value) => notifyGatewayPlayback(value),
         expire() {
             const [id, timer] = [...timers.entries()].sort((a, b) => b[1].delay - a[1].delay)[0]
             timers.delete(id)
             timer.run()
         },
+        runTimer(delay) {
+            const entry = [...timers.entries()].find(([, timer]) => timer.delay === delay)
+            assert.ok(entry, `timer with ${delay}ms delay`)
+            timers.delete(entry[0])
+            entry[1].run()
+        },
     }
 }
+
+test("caller speech during a WebRTC reply stops playback and keeps the caller's words", async () => {
+    const fixture = voiceTransferFixture()
+    await fixture.connect()
+    const { direct, directMessages, microphone, events } = fixture
+    direct({ type: "response.created", response: { id: "outgoing" } })
+    direct({ type: "output_audio_buffer.started", response_id: "outgoing" })
+    assert.equal(microphone.holding, true)
+    fixture.directBufferedSpeech()
+    assert.ok(directMessages.some(({ type }) => type === "output_audio_buffer.clear"))
+    assert.deepEqual(directMessages.filter(({ type }) => type === "response.cancel").map(({ response_id }) => response_id), ["outgoing"])
+    assert.equal(microphone.holding, false)
+    assert.equal(events.at(-1), "release held voice", "held speech must be replayed, not discarded")
+    direct({ type: "response.done", response: { id: "outgoing", status: "cancelled", output: [] } })
+    direct({ type: "input_audio_buffer.speech_started", item_id: "caller" })
+    direct({ type: "input_audio_buffer.committed", item_id: "caller" })
+    assert.equal(directMessages.filter(({ type }) => type === "response.create").length, 2)
+})
+
+test("holding the talk button keeps the reply playing until the caller speaks", async () => {
+    const fixture = voiceTransferFixture()
+    await fixture.connect()
+    const { direct, directMessages, microphone, events, render } = fixture
+    render().hook.setIsPTTActive(true)
+    render().configure()
+    direct({ type: "response.created", response: { id: "reply" } })
+    direct({ type: "output_audio_buffer.started", response_id: "reply" })
+    const interruptions = () => directMessages.filter(({ type }) => type === "response.cancel" || type === "output_audio_buffer.clear")
+    const commits = () => directMessages.filter(({ type }) => type === "input_audio_buffer.commit")
+
+    // Press and release without speaking: the reply is untouched and nothing is committed.
+    render().hook.handleTalkButtonDown()
+    assert.equal(microphone.holding, true)
+    assert.deepEqual(interruptions(), [])
+    render().hook.handleTalkButtonUp()
+    assert.deepEqual(interruptions(), [])
+    assert.deepEqual(commits(), [])
+    assert.equal(microphone.holding, false)
+    assert.equal(events.at(-1), "discard held voice")
+
+    // Press and speak: speech interrupts the reply, and release commits after the replay tail.
+    render().hook.handleTalkButtonDown()
+    assert.deepEqual(interruptions(), [])
+    fixture.directBufferedSpeech()
+    assert.deepEqual(interruptions().map(({ type }) => type).sort(), ["output_audio_buffer.clear", "response.cancel"])
+    assert.equal(events.at(-1), "release held voice")
+    render().hook.handleTalkButtonUp()
+    assert.deepEqual(commits(), [])
+    fixture.runTimer(400)
+    assert.equal(commits().length, 1)
+})
+
+test("buffered speech outside push-to-talk is ignored while the talk button is not held", async () => {
+    const fixture = voiceTransferFixture()
+    await fixture.connect()
+    const { direct, directMessages, render } = fixture
+    render().hook.setIsPTTActive(true)
+    render().configure()
+    direct({ type: "response.created", response: { id: "reply" } })
+    direct({ type: "output_audio_buffer.started", response_id: "reply" })
+    fixture.directBufferedSpeech()
+    assert.ok(!directMessages.some(({ type }) => type === "response.cancel" || type === "output_audio_buffer.clear"))
+})
 
 test("cross-provider handoff releases the old call before opening one microphone and carries the question once", async () => {
     const { events, directMessages, gatewayMessages, breadcrumbs, render, untilConnected, connect, switchAgent } = voiceTransferFixture()
@@ -934,6 +1006,7 @@ test("buffered Gateway speech cancels a model-driven transfer before closing its
     let cancelled = 0
     fixture.defer({ responseId: "announcement", hasAudio: true }, () => assert.fail("Keep buffered speech on the source"), () => { cancelled++ })
     fixture.gatewayBufferedSpeech()
+    assert.ok(fixture.events.includes("stop gateway playback, keep input"), "speech must stop the reply and keep the caller's words")
     fixture.gatewayPlayback(false)
     await Promise.resolve()
     assert.equal(cancelled, 1)
