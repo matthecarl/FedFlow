@@ -48,3 +48,6 @@ script.js
 
 crawler.yaml
 /.swc
+
+# Local session reports (not for GitHub)
+reports/
