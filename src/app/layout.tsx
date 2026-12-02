@@ -1,15 +1,17 @@
-import type { Metadata } from "next"
+import type { Metadata, Viewport } from "next"
 import Script from "next/script"
 import "./globals.css"
 import { FullStoryScript } from "./components/fullstory-script"
 
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", interactiveWidget: "resizes-content" }
+
 export const metadata: Metadata = {
-    title: "Elastic Realtime Agents",
+    title: "FedFlow | BioGuide voice desk",
     description:
-        "Power insights and outcomes with The Elastic Search AI Platform. See into your data and find answers that matter with enterprise solutions designed to help you accelerate time to insight. Try Elastic ...",
+        "Ask about public congressional biographies and draft a cited handoff for the next researcher.",
     openGraph: {
-        title: "Elastic — The Search AI Company",
-        description: "Power insights and outcomes with The Elastic Search AI Platform.",
+        title: "FedFlow | BioGuide voice desk",
+        description: "Turn a BioGuide voice conversation into a research handoff with public sources.",
         images: ["https://www.elastic.co/static-res/images/social_media_default.png"],
     },
 }
@@ -41,7 +43,8 @@ export default function RootLayout({
                 {shouldInitRum ? (
                     <>
                         <Script
-                            src="https://unpkg.com/@elastic/apm-rum/dist/bundles/elastic-apm-rum.umd.min.js"
+                            src="https://unpkg.com/@elastic/apm-rum@5.17.5/dist/bundles/elastic-apm-rum.umd.min.js"
+                            integrity="sha384-YyLo165QDwDAAsqHcaHVbbhfXN8ipGVGEtf5FhN8SMTyUI1KGtpN/u0js8if451z"
                             strategy="beforeInteractive"
                             crossOrigin="anonymous"
                         />

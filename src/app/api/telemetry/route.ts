@@ -1,3 +1,5 @@
+import { sanitizeTelemetry } from "@/app/lib/telemetry-safety"
+import { VOICE_ROUTES } from "@/app/lib/voice-routes"
 import { NextRequest, NextResponse } from "next/server"
 import {
     trace,
@@ -61,7 +63,13 @@ import {
 
 // Debug mode configuration
 const DEBUG_MODE = process.env.DEBUG_TELEMETRY === "true"
-const CAPTURE_FULL_CONTENT = process.env.TELEMETRY_CAPTURE_FULL_CONTENT !== "false"
+const CAPTURE_FULL_CONTENT = process.env.TELEMETRY_CAPTURE_FULL_CONTENT === "true"
+const MAX_TOKEN_COUNT = 67_108_864
+const EVENT_TYPES = new Set([
+    "token_usage", "tool_call", "realtime_fetch", "response_details", "full_transcript", "user_transcript",
+    "response.done", "session.created", "conversation.item.input_audio_transcription.completed", "error",
+    "conversation.item.create", "response.cancel", "session.update", "session.update.after.transfer",
+])
 
 // Debug logger implementation
 function debug(...args: any[]) {
@@ -72,6 +80,23 @@ function debug(...args: any[]) {
 
 // Sampling configuration (process a percentage of events)
 const SAMPLING_RATE = parseFloat(process.env.TELEMETRY_SAMPLING_RATE || "1.0") // Default to 100%
+
+const voiceProviders = new Map<string, string>(
+    Object.values(VOICE_ROUTES).map(({ model, provider }) => [model, provider.toLowerCase()]),
+)
+const directModel = process.env.OPENAI_REALTIME_MODEL || VOICE_ROUTES.greeter.model
+if (!voiceProviders.has(directModel)) voiceProviders.set(directModel, "openai")
+
+function voiceAttributes(eventData: Record<string, unknown>): Attributes {
+    // Caller data is untrusted. Use the configured model registry for both
+    // provider and model labels, even if the caller supplies a provider label.
+    const model = typeof eventData.model === "string" ? eventData.model : ""
+    const provider = voiceProviders.get(model)
+    return {
+        [ATTR_GEN_AI_SYSTEM]: provider ?? "openai",
+        ...(provider && { [ATTR_GEN_AI_RESPONSE_MODEL]: model }),
+    }
+}
 
 // Get a tracer instance
 const tracer = trace.getTracer("gen_ai-realtime-server")
@@ -140,7 +165,7 @@ function enrichEventDataFromResponse(eventData: Record<string, any>): void {
     eventData.responseId = response.id
     eventData.responseStatus = response.status
     eventData.conversationId = response.conversation_id
-    eventData.model = response.model
+    eventData.model ??= response.model
     eventData.voice = response.voice
     eventData.outputAudioFormat = response.output_audio_format
     eventData.temperature = response.temperature
@@ -161,7 +186,9 @@ function enrichEventDataFromResponse(eventData: Record<string, any>): void {
     eventData.contentTypes = content.map((item: any) => item?.type).filter(Boolean)
     eventData.hasAudioContent = content.some((item: any) => item?.type === "audio")
 
-    const transcriptContent = content.find((item: any) => typeof item?.transcript === "string" && item.transcript.trim())
+    const transcriptContent = content.find(
+        (item: any) => typeof item?.transcript === "string" && item.transcript.trim(),
+    )
     if (transcriptContent) {
         eventData.transcript = transcriptContent.transcript
         eventData.hasTranscript = true
@@ -197,7 +224,6 @@ function processTokenUsage(span: Span, eventData: Record<string, any>): void {
     setAttributeIfExists(span, ATTR_GEN_AI_TOTAL_TOKENS, eventData.totalTokens)
     setAttributeIfExists(span, ATTR_GEN_AI_USAGE_INPUT_TOKENS, eventData.inputTokens)
     setAttributeIfExists(span, ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, eventData.outputTokens)
-    setAttributeIfExists(span, ATTR_GEN_AI_RESPONSE_MODEL, eventData.model)
 
     // Process input token details if available
     if (eventData.inputTokenDetails || eventData.input_token_details) {
@@ -246,12 +272,9 @@ function processTokenUsage(span: Span, eventData: Record<string, any>): void {
 
     // Record token usage metrics
     const commonAttrs: Attributes = {
+        ...voiceAttributes(eventData),
         [ATTR_GEN_AI_OPERATION_NAME]: "realtime",
-        [ATTR_GEN_AI_SYSTEM]: "openai",
-    }
-
-    if (eventData.model) {
-        commonAttrs[ATTR_GEN_AI_RESPONSE_MODEL] = eventData.model
+        "telemetry.source": "client",
     }
 
     // Record input tokens
@@ -387,17 +410,6 @@ function processUserTranscript(span: Span, eventData: Record<string, any>): void
     span.setAttribute(ATTR_GEN_AI_TRANSCRIPT_ROLE, "user")
 }
 
-/**
- * Process additional custom attributes
- */
-function processCustomAttributes(span: Span, attributes: Record<string, any>): void {
-    if (!attributes) return
-
-    for (const [key, value] of Object.entries(attributes)) {
-        setAttributeIfExists(span, key, value)
-    }
-}
-
 function processEventByType(span: Span, eventType: string, eventData: Record<string, any>): void {
     switch (eventType) {
         case "token_usage":
@@ -472,7 +484,6 @@ class BatchTelemetryProcessor {
                 kind: SpanKind.SERVER,
                 attributes: {
                     [ATTR_GEN_AI_OPERATION_NAME]: "realtime_batch",
-                    [ATTR_GEN_AI_SYSTEM]: "openai",
                     "batch.size": this.events.length,
                 },
             },
@@ -492,7 +503,6 @@ class BatchTelemetryProcessor {
         const durationSec = (performance.now() - this.startTime) / 1000
         genAiOperationDuration.record(durationSec, {
             [ATTR_GEN_AI_OPERATION_NAME]: "realtime_batch",
-            [ATTR_GEN_AI_SYSTEM]: "openai",
             "batch.size": this.events.length,
         })
 
@@ -513,8 +523,8 @@ class BatchTelemetryProcessor {
 
         // Common attributes for all spans
         const commonAttrs: Attributes = {
+            ...voiceAttributes(eventData),
             [ATTR_GEN_AI_OPERATION_NAME]: "realtime",
-            [ATTR_GEN_AI_SYSTEM]: "openai",
             "telemetry.source": "client",
             "batch.processing": true,
         }
@@ -537,9 +547,6 @@ class BatchTelemetryProcessor {
             debug(`Processing batch event: ${eventType}`)
             processEventByType(span, eventType, eventData)
 
-            // Process any additional custom attributes
-            processCustomAttributes(span, eventData.attributes)
-
             // Record processing duration
             span.setAttribute("processing.duration_ms", performance.now() - eventStartTime)
         })
@@ -547,10 +554,9 @@ class BatchTelemetryProcessor {
         // Record operation duration metric
         const durationSec = (performance.now() - eventStartTime) / 1000
         genAiOperationDuration.record(durationSec, {
+            ...voiceAttributes(eventData),
             [ATTR_GEN_AI_OPERATION_NAME]: "realtime",
-            [ATTR_GEN_AI_SYSTEM]: "openai",
             event_type: eventType,
-            ...(eventData.model ? { [ATTR_GEN_AI_RESPONSE_MODEL]: eventData.model } : {}),
         })
 
         // End the span
@@ -562,8 +568,8 @@ class BatchTelemetryProcessor {
  * Validate required fields in event data
  */
 function validateEventData(eventType: string, eventData: any): string | null {
-    if (!eventData) {
-        return "Missing eventData"
+    if (!eventData || typeof eventData !== "object" || Array.isArray(eventData)) {
+        return "eventData must be an object"
     }
 
     // If we receive an event with type property, extract it as the eventType
@@ -608,7 +614,7 @@ function validateEventData(eventType: string, eventData: any): string | null {
 
         case "full_transcript":
         case "user_transcript":
-            if (!eventData.transcript) {
+            if (CAPTURE_FULL_CONTENT && typeof eventData.transcript !== "string") {
                 return "Transcript events require transcript content"
             }
             break
@@ -626,6 +632,22 @@ function validateEventData(eventType: string, eventData: any): string | null {
             break
     }
 
+    if (eventType === "token_usage" || eventType === "response.done") {
+        const nested = eventData.response?.usage ?? eventData.usage
+        const input = eventData.inputTokenDetails ?? eventData.input_token_details ?? nested?.input_token_details
+        const output = eventData.outputTokenDetails ?? eventData.output_token_details ?? nested?.output_token_details
+        const cached = input?.cached_tokens_details
+        const counts = [
+            eventData.inputTokens, eventData.outputTokens, eventData.totalTokens,
+            eventData.inputTextTokens, eventData.inputAudioTokens, eventData.outputTextTokens, eventData.outputAudioTokens,
+            nested?.input_tokens, nested?.output_tokens, nested?.total_tokens,
+            input?.text_tokens, input?.audio_tokens, input?.cached_tokens, cached?.text_tokens, cached?.audio_tokens,
+            output?.text_tokens, output?.audio_tokens,
+        ]
+        if (counts.some((count) => count != null && (
+            !Number.isSafeInteger(count) || count < 0 || count > MAX_TOKEN_COUNT
+        ))) return "Token counts must be bounded non-negative integers"
+    }
     return null
 }
 
@@ -663,7 +685,38 @@ export async function POST(req: NextRequest) {
         const parentContext = extractTraceContext(req)
 
         // Parse the request body
-        const data = await req.json()
+        let data: any
+        try {
+            const raw = await req.text()
+            if (raw.length > 250000)
+                return NextResponse.json({ error: "Telemetry payload is too large." }, { status: 413 })
+            data = JSON.parse(raw)
+        } catch {
+            return NextResponse.json({ error: "Invalid telemetry JSON." }, { status: 400 })
+        }
+        const envelopes = Array.isArray(data) ? data : [data]
+        if (
+            !envelopes.length ||
+            envelopes.length > 100 ||
+            envelopes.some(
+                (item: any) =>
+                    !item ||
+                    typeof item !== "object" ||
+                    typeof item.eventType !== "string" ||
+                    !EVENT_TYPES.has(item.eventType) ||
+                    !item.eventData ||
+                    typeof item.eventData !== "object" ||
+                    Array.isArray(item.eventData),
+            )
+        ) {
+            return NextResponse.json({ error: "Provide 1 to 100 valid telemetry event objects." }, { status: 400 })
+        }
+        // Validate before stripping optional transcript content.
+        for (const envelope of envelopes) {
+            const validationError = validateEventData(envelope.eventType, envelope.eventData)
+            if (validationError) return NextResponse.json({ error: validationError }, { status: 400 })
+        }
+        data = sanitizeTelemetry(data, CAPTURE_FULL_CONTENT)
 
         // Handle batch or single event
         if (Array.isArray(data)) {
@@ -732,8 +785,8 @@ export async function POST(req: NextRequest) {
 
             // Common attributes for all spans
             const commonAttrs: Attributes = {
+                ...voiceAttributes(eventData),
                 [ATTR_GEN_AI_OPERATION_NAME]: "realtime",
-                [ATTR_GEN_AI_SYSTEM]: "openai",
                 "telemetry.source": "client",
             }
 
@@ -754,9 +807,6 @@ export async function POST(req: NextRequest) {
             context.with(ctx, () => {
                 processEventByType(span, eventType, eventData)
 
-                // Process any additional custom attributes
-                processCustomAttributes(span, eventData.attributes)
-
                 // Record processing duration
                 span.setAttribute("processing.duration_ms", performance.now() - startTime)
             })
@@ -764,10 +814,9 @@ export async function POST(req: NextRequest) {
             // Record operation duration metric
             const durationSec = (performance.now() - startTime) / 1000
             genAiOperationDuration.record(durationSec, {
+                ...voiceAttributes(eventData),
                 [ATTR_GEN_AI_OPERATION_NAME]: "realtime",
-                [ATTR_GEN_AI_SYSTEM]: "openai",
                 event_type: eventType,
-                ...(eventData.model ? { [ATTR_GEN_AI_RESPONSE_MODEL]: eventData.model } : {}),
             })
 
             // End the span
@@ -809,7 +858,6 @@ export async function POST(req: NextRequest) {
         })
 
         // Log the error using the logger API (similar to instrumentation.ts)
-        const errorMessage = error instanceof Error ? error.message : String(error)
         const errorType = error instanceof Error ? error.constructor.name : "UnknownError"
 
         // End the span
@@ -818,7 +866,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
             {
                 success: false,
-                error: errorMessage,
+                error: "Telemetry processing failed.",
                 errorType,
             },
             { status: 500 },

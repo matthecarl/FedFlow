@@ -12,6 +12,8 @@ elasticExpert.downstreamAgents = [vaAgent, medicareAgent, greeter, irsAgent, bio
 medicareAgent.downstreamAgents = [vaAgent, elasticExpert, greeter, irsAgent, bioguideAgent]
 irsAgent.downstreamAgents = [vaAgent, elasticExpert, greeter, medicareAgent, bioguideAgent]
 
-const agents = injectTransferTools([greeter, vaAgent, elasticExpert, medicareAgent, irsAgent, bioguideAgent])
+bioguideAgent.downstreamAgents = [vaAgent, elasticExpert, greeter, medicareAgent, irsAgent]
+
+const agents = injectTransferTools([greeter, bioguideAgent, elasticExpert, vaAgent, medicareAgent, irsAgent])
 
 export default agents

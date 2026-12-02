@@ -41,8 +41,7 @@ export function useAgentSelection() {
             finalAgentConfig = defaultAgentSetKey
             const url = new URL(window.location.toString())
             url.searchParams.set("agentConfig", finalAgentConfig)
-            window.location.replace(url.toString())
-            return
+            window.history.replaceState(null, "", url.toString())
         }
 
         const agents = allAgentSets[finalAgentConfig]
@@ -62,19 +61,9 @@ export function useAgentSelection() {
         }
     }, [selectedAgentName])
 
-    const handleSelectedAgentChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const newAgentName = e.target.value
-        console.log(`[AGENT-SELECTION] Manual agent change via dropdown to "${newAgentName}"`)
-        setSelectedAgentName(newAgentName)
-    }
-
-    const agentSetKey = searchParams?.get("agentConfig") || "default"
-
     return {
         selectedAgentName,
         setSelectedAgentName,
         selectedAgentConfigSet,
-        handleSelectedAgentChange,
-        agentSetKey,
     }
 }

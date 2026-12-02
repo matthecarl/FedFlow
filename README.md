@@ -1,306 +1,147 @@
-# Realtime API Agents RAG Demo
+# FedFlow — voice support and cited handoffs
 
-This is a simple demonstration of more advanced, agentic patterns built on top of the Realtime API. In particular, this demonstrates:
+A Next.js application for voice and typed conversations through direct OpenAI Realtime and Vercel AI Gateway, grounded in an existing Elasticsearch knowledge base. After a BioGuide research conversation, a reviewer approves a transcript excerpt and requests a durable draft handoff with official congressional sources and a proposed next step.
 
-- Sequential agent handoffs according to a defined agent graph (taking inspiration from [OpenAI Swarm](https://github.com/openai/swarm))
-- Retrieves context from a elastic vector db and passes to llm.
+![Screenshot of the Realtime API Agents Demo](public/screenshot.png)
 
-You should be able to use this repo to prototype your own multi-agent realtime voice app in less than 20 minutes!
+## Local setup
 
-![Screenshot of the Realtime API Agents Demo](/public/screenshot.png)
+Use Node.js 22 or newer and npm. Install the locked dependencies:
 
-## Setup
-
-- This is a Next.js typescript app
-- Install dependencies with `npm i`
-- Add your `OPENAI_API_KEY` to your env
-- Start the server with `npm run dev`
-- Open your browser to [http://localhost:3000](http://localhost:3000) to see the app. It should automatically connect to the `semanticSearch` Agent Set.
-
-## Unified Voice + Text (`/`)
-
-This app now uses a single combined UI at [http://localhost:3000](http://localhost:3000):
-
-- OpenAI Realtime remains authoritative for user-visible assistant responses
-- Typed and voice turns are mirrored to Agent Builder for Elastic-side visibility
-- Mirror events are indexed into Elasticsearch for filtering and analysis
-
-### Required env vars for Agent Builder mirroring
-
-- `KIBANA_URL`
-- `KIBANA_API_KEY` (preferred) or `KIBANA_USERNAME` + `KIBANA_PASSWORD`
-- `AGENT_BUILDER_AGENT_ID` (defaults to `elastic-ai-agent` if omitted)
-- Kibana credentials must have Agent Builder access (for example `read_agent_builder`)
-- `AGENT_BUILDER_AGENT_MAP_JSON` (optional JSON map from realtime agent name to Agent Builder agent id)
-
-Compatibility fallbacks:
-
-- If `KIBANA_URL` is missing, the app derives Kibana from `ELASTICSEARCH_CAPSTONE_URL` by replacing `.es.` with `.kb.` when the hostname includes `.es.`
-- If `KIBANA_API_KEY` is missing, the app tries `ELASTICSEARCH_LOGSAI_API_KEY`, then `ELASTICSEARCH_CAPSTONE_API_KEY`
-
-Optional:
-
-- `KIBANA_SPACE_ID` for space-aware API paths
-- `AGENT_BUILDER_INDEX_NAME` to override the default `agent-builder-chat-events-v1` index
-
-### Telemetry env vars
-
-Server-side OpenTelemetry (canonical path for custom `gen_ai.*` events):
-
-- `ENABLE_OTEL=true` to enable local/dev OTel bootstrap
-- `OTEL_EXPORTER_OTLP_ENDPOINT` (Elastic APM OTLP endpoint)
-- `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
-- `OTEL_SERVICE_NAME` (for service identity)
-- `TELEMETRY_CAPTURE_FULL_CONTENT=true|false` (defaults to `true`)
-
-Client telemetry transport:
-
-- `NEXT_PUBLIC_TELEMETRY_TRANSPORT=server|rum|both` (defaults to `both` for migration overlap)
-- `NEXT_PUBLIC_TELEMETRY_MIRROR_TO_RUM=true|false` (defaults to `true`)
-
-Elastic RUM bootstrap (for built-in RUM dashboards):
-
-- `NEXT_PUBLIC_ELASTIC_APM_SERVER_URL`
-- `NEXT_PUBLIC_ELASTIC_APM_SERVICE_NAME`
-- `NEXT_PUBLIC_ELASTIC_APM_ENVIRONMENT` (optional, defaults to `NODE_ENV`)
-- `NEXT_PUBLIC_ELASTIC_APM_SERVICE_VERSION` (optional, defaults to app version)
-
-### Data visibility in Elastic
-
-Realtime + Agent Builder mirror flow emits observability telemetry and persists events to Elasticsearch:
-
-- Server-side OTel spans/metrics for custom `gen_ai.*` instrumentation
-- Optional mirrored RUM transactions during migration (`NEXT_PUBLIC_TELEMETRY_TRANSPORT=both`)
-- Full realtime and mirror event records indexed into `AGENT_BUILDER_INDEX_NAME`
-
-Migration note:
-
-- After validating dashboards, set `NEXT_PUBLIC_TELEMETRY_MIRROR_TO_RUM=false` and `NEXT_PUBLIC_TELEMETRY_TRANSPORT=server`.
-
-Agent Builder model note:
-
-- The agent details API returns tool configuration, but does not reliably expose the underlying model in this payload.
-- Treat Kibana Agent Builder / inference configuration UI as the source of truth for model selection.
-
-Persisted chat indexing uses:
-
-- `ELASTICSEARCH_CAPSTONE_URL`
-- `ELASTICSEARCH_LOGSAI_API_KEY`
-
-### Next steps
-
-- Check out the configs in `src/app/agentConfigs`. The example above is a minimal demo that illustrates the core concepts.
-
-### Defining your own agents
-
-- To see how to define tools and toolLogic, including a background LLM call, see [src/app/agentConfigs/semanticSearch/elasticBlogsAgent.ts](src/app/agentConfigs/semanticSearch/elasticBlogsAgent.ts)
-
-## UI
-
-- You can automatically switch to a specific agent with the Agent dropdown.
-- The conversation transcript is on the left, including tool calls, tool call responses, and agent changes. Click to expand non-message elements.
-- The event log is on the right, showing both client and server events. Click to see the full payload.
-- On the bottom, you can disconnect, toggle between automated voice-activity detection or PTT, turn off audio playback, and toggle logs.
-
-## System Architecture and Data Flow
-
-```
-                                                                +-------------------+
-                                                                |                   |
-                                                                |   OpenTelemetry   |
-                                 +--------------------------->  |   Collectors      |
-                                 |                              |                   |
-                                 |                              +--------+----------+
-                                 |                                       |
-                                 |                                       v
-                                 |                              +-----------------+
-                                 |                              |                 |
-                                 |                              |   Elastic       |
-                                 |                              |   Search        |
-                                 |                              |                 |
-                                 |                              +-----------------+
-                                 |
-+-------------+                  |                              +------------------+
-|             |                  |                              |                  |
-|  Browser    |    +---------+   |    +------------+            |   Elasticsearch  |
-|  Client     | <--+ Next.js  +---+    |            |           |   Service (API)  |
-|             | +-->  App    <---------+  OpenAI    |           |                  |
-+------+------+ |  |         | +------>  Realtime   |           +--------+---------+
-       ^        |  +---------+ |       |  API       |                    ^
-       |        |              |       |            |                    |
-       |        |  +---------+ |       +------------+                    |
-       |        |  |         | |                                         |
-       +--------+--+ Events  +-+                                         |
-                |  | Context | +-------------------> +--------------+    |
-                |  |         |                       |              |    |
-                |  +---------+                       |  Medicare    +----+
-                |                                    |  VA API      |
-                |  +---------+                       |  Services    |
-                |  |         |                       |              |
-                |  | Agent   |                       +--------------+
-                |  | Configs |
-                |  |         |
-                |  +---------+
-                |
-                |  +---------+
-                |  |         |                       +---------------+
-                |  | Client  +----------------------->               |
-                |  | Telemetry+----------------------> Telemetry     |
-                |  |         <---------------------+ | Endpoint      |
-                |  +---------+                       +-------+-------+
-                                                             |
-                                                             v
-                                                     +---------------+
-                                                     |               |
-                                                     | Observability |
-                                                     | & Monitoring  |
-                                                     |               |
-                                                     +---------------+
+```sh
+npm ci
 ```
 
-## Component Description
+For local development, configure the following server-side variables in an untracked `.env.local`. Use this table as the active configuration reference. If the file already exists, update its existing keys rather than creating conflicting definitions. Never put API keys in `NEXT_PUBLIC_*` variables or commit real environment files.
 
-### Client-Side Components
+The active demo uses:
 
-1. **Browser Client**: The user interface where users interact with the application.
+| Variable | Purpose |
+| --- | --- |
+| `DEMO_PASSWORD_ENABLED` | Optional. Set exactly `false` to allow public access to the app shell and search routes |
+| `DEMO_PASSWORD` | Random password of at least 16 characters for reviewer access and protected APIs. Login username is `demo` |
+| `OPENAI_API_KEY` | Server-side OpenAI key with Realtime access and available quota |
+| `OPENAI_REALTIME_MODEL` | Optional for direct OpenAI Realtime. Defaults to `gpt-realtime-2.1-mini` |
+| `ELASTICSEARCH_CAPSTONE_URL` | Elasticsearch HTTPS endpoint |
+| `ELASTICSEARCH_CAPSTONE_API_KEY` | Encoded API key permitted to read the required indices and use their inference services |
+| `HANDOFF_RECEIPT_SECRET` | Random secret of at least 32 characters for signing handoff receipts. Configure it separately in Preview and local development |
+| `AI_GATEWAY_REALTIME_API_KEY` | Server-side Gateway key for the four specialist voice routes. Store it in the intended Preview environment |
+| `AI_GATEWAY_API_KEY` | Local fallback for Gateway voice and handoff generation. The deployed handoff uses Vercel OIDC |
 
-2. **Next.js App**: The main web application framework:
+```sh
+npm run dev
+```
 
-    - Renders the UI
-    - Manages client-side routing
-    - Serves as the application container
+Open [http://localhost:3000](http://localhost:3000), sign in as `demo` with your `DEMO_PASSWORD`, then select **Connect** and allow microphone access. The Greeter opens by default. Choose a specialist from **Agent** or ask the Greeter to transfer you. If the browser blocks audio autoplay, select **Enable audio**. Microphone access requires localhost or HTTPS. **Try sample call** opens the handoff form without starting a voice session.
 
-3. **Events Context**: Manages the state of events in the application:
+Typed messages use the active voice session and currently require a working microphone. Denied/unavailable microphone access, or a connection timeout while waiting for the microphone, opens a recovery dialog. Allow access in browser/site and device settings, then use **Refresh and try again** or **I've enabled my microphone — reconnect**. Refreshing alone does not clear a saved permission denial. Use **Try sample call** to exercise the handoff without a microphone.
 
-    - Tracks event streams
-    - Maintains event history
-    - Provides event dispatching
+HTTP Basic authentication is on by default. Voice credential issuance, handoffs, email delivery, and telemetry always require the demo login. The framework-generated Workflow queue callback uses its own authentication. User-facing API responses are private and uncached. Browsers remember Basic credentials. Use a private window for reviewer testing and close it after the demo. Rotating the password requires a new deployment. Older deployments retain their configuration and access settings.
 
-4. **Agent Configs**: Contains configuration for various AI agents:
+## Voice models
 
-    - Defines agent behaviors
-    - Specifies metadata and capabilities
-    - Configures agent-specific parameters
+| Agent | Model | Voice connection |
+| --- | --- | --- |
+| Greeter | `gpt-realtime-2.1-mini` | Direct OpenAI WebRTC |
+| IRS | `elevenlabs/eleven-realtime-v1-max` | AI Gateway WebSocket |
+| VA | `google/gemini-3.8-live` | AI Gateway WebSocket |
+| Medicare | `spacexai/grok-voice-3.0` | AI Gateway WebSocket |
+| BioGuide | `openai/gpt-realtime-2.1` | AI Gateway WebSocket |
 
-5. **Client Telemetry**: Collects client-side metrics and events:
-    - Captures user interactions
-    - Monitors performance
-    - Tracks usage patterns
-    - Records token usage
+The server selects the model and issues a short-lived session credential. The browser connects to the selected service with that credential. In hands-free mode, speaking while the agent talks interrupts the reply, and FedFlow sends what you said to the agent. The direct OpenAI routes, including Elastic, also offer push-to-talk: holding the button keeps the reply playing until you start speaking.
 
-### Server-Side Components
+The transcript stays visible during a specialist transfer. When the voice route changes, FedFlow starts a new session with the caller’s question and relevant conversation context. The outgoing agent announces an obvious transfer without asking for routing approval. The receiving specialist introduces itself, summarizes the question, and asks for confirmation before retrieving an answer. Its introductory response disables tool calls for that turn only. After confirmation or correction, it searches using the resolved question and context. Generated wording can vary.
 
-1. **OpenAI Realtime API**: The core AI service:
+## Assessment walkthrough
 
-    - Processes realtime requests
-    - Handles streaming responses
-    - Manages conversation context
-    - Provides tool calling capabilities
+1. With BioGuide selected, ask “What congressional offices did John Quincy Adams hold, and when?”
+2. Select **Draft handoff** and review the excerpt. Submit only demo material. Without a microphone, use **Try sample call** to supply a synthetic excerpt while using the same live search and model.
+3. Open the sources in the completed draft and check the suggested next step against them. To test recovery, refresh while the draft is pending. The signed receipt in this browser tab restores the same Workflow run.
 
-2. **Elasticsearch Service**: Knowledge base for semantic search:
+The browser submits the approved excerpt to the handoff workflow. Vercel Workflows checkpoints the post-call retrieval and generation steps. The AI SDK uses GPT-5 mini through AI Gateway and the application resolves citations to official Biographical Directory profiles from the existing `person` index. The live audio session is separate and ends when the page reloads. Drafts require human review before being used in a research brief.
 
-    - Indexes documents
-    - Provides vector search capabilities
-    - Stores searchable content
+See [assessment notes](docs/assessment.md) for architecture, evaluation, rollout, and the reviewer script.
 
-3. **Medicare/VA API Services**: Domain-specific data providers:
+## Vercel features in this demo
 
-    - Offer structured data access
-    - Provide specialized information
-    - Support agent knowledge base
+| Feature | Where it is used |
+| --- | --- |
+| AI SDK | Structured handoff generation and model usage data in `src/app/workflows/support-handoff.ts` |
+| AI Gateway | Live WebSocket sessions for IRS, VA, Medicare, and BioGuide, plus the `openai/gpt-5-mini` handoff draft |
+| Workflows | Checkpointed retrieval and generation, bounded retries, and recovery of the same handoff run after a tab refresh |
+| Vercel Functions | Next.js server routes for short-lived Realtime credentials, external Elasticsearch retrieval, and starting or reading handoff runs |
+| Preview Deployments | Commit-specific review and validation before production promotion |
+| Vercel Board — development only | Private, unsynced coordination between the coding and review agents that built the demo |
 
-4. **Telemetry Endpoint**: Central collection point for metrics:
+Board is development tooling. Runtime support data comes from Elasticsearch, the approved browser excerpt, and the handoff Workflow. See [architecture](architecture.md) for the separate voice and handoff paths.
 
-    - Receives client-side telemetry
-    - Processes and aggregates metrics
-    - Forwards data to observability systems
+## Data sources
 
-5. **OpenTelemetry Collectors**: Distributed tracing infrastructure:
+These are existing Elasticsearch indices, not live calls to the source websites. The application does not crawl or populate them during setup. It queries the public `semantic_text` interface and returns retrieved passages and available source URLs.
 
-    - Collects traces and spans
-    - Processes telemetry data
-    - Routes to storage backends
+| Agent | Application route | Index | Semantic field |
+| --- | --- | --- | --- |
+| Elastic | `/api/elasticsearch` | `search-labs-blogs` | `body_semantic` |
+| VA | `/api/va` | `search-va` | `semantic_text` |
+| Medicare | `/api/medicare` | `search-medicare` | `semantic_text` |
+| IRS | `/api/irs` | `search-irs` | `semantic_text` |
+| BioGuide | `/api/bioguide` | `person` | `profileText_semantic` |
 
-6. **Elastic Search (Observability)**: Storage for monitoring data:
+VA, IRS, and BioGuide combine lexical and semantic retrieval using reciprocal rank fusion. The other routes use semantic retrieval. The indices must contain the expected fields, and their mapped inference endpoints must have healthy model allocations. Green index health does not establish inference readiness.
 
-    - Long-term metrics storage
-    - Enables data visualization
-    - Supports observability
+First retrieval verification after starting the app:
 
-7. **Observability & Monitoring**: Analysis of system health:
-    - Dashboards for system metrics
-    - Alerting on anomalies
-    - Performance monitoring
+```sh
+curl --user demo --fail-with-body 'http://localhost:3000/api/bioguide?q=John%20Quincy%20Adams'
+```
 
-## Data Flow
+Enter the demo password at curl's prompt. When `DEMO_PASSWORD_ENABLED=false`, omit `--user demo` to skip that prompt. A successful response contains a `results` array. Review the returned passages and sources as well as the HTTP status.
 
-### Primary Flows
+## Validation and demo rehearsal
 
-1. **User Interaction Flow**:
+```sh
+npm run lint
+node --test tests/*.test.cjs
+npm run build
+npm start
+```
 
-    - User interacts with Browser Client
-    - Next.js App processes interactions
-    - Requests flow to OpenAI Realtime API
-    - Responses return through the Events Context
-    - UI updates with received data
+Tests exercise API validation, retrieval behavior, event handling, handoffs, telemetry safety, and connection cleanup with mocked external services. They do not establish live credentials, deployed model health, or microphone/audio behavior.
 
-2. **Knowledge Base Flow**:
+Verify a running local server or deployment with the repeatable API smoke check:
 
-    - OpenAI calls for external data
-    - Requests route to Elasticsearch Service
-    - Domain services (Medicare/VA) provide specialized data
-    - Data flows back to OpenAI for context augmentation
-    - Results incorporate into responses
+```sh
+node --env-file=.env.local scripts/check-demo.mjs https://your-preview-deployment.vercel.app
+```
 
-3. **Telemetry Flow**:
-    - Client Telemetry collects metrics
-    - Data transmits to Telemetry Endpoint
-    - OpenTelemetry processes and aggregates
-    - Metrics store in Elastic Search
-    - Observability tools visualize the data
+This checks the homepage, creates one short-lived Realtime token without printing it, and verifies nonempty results from all five Elasticsearch search routes. It exits nonzero on any failure and sends no email. Microphone capture, audio playback, interruption, and agent handoffs still require the browser rehearsal below.
 
-### Bidirectional Communications
+Before recording:
 
-1. **Client ↔ Server**:
+1. Open the app, confirm the Greeter is selected, and select **Connect**. Check for **Live conversation**.
+2. Select BioGuide and ask the question above. Confirm retrieval returns the correct member, an official congressional profile link, and a spoken answer.
+3. Type a follow-up and confirm the transcript and audio complete.
+4. Ask to switch to VA or another agent, then ask a relevant question. Check the answer and source links.
+5. Speak during an audible hands-free reply and confirm the reply stops and the agent answers what you said. On a direct OpenAI route, hold the talk button without speaking and confirm the reply keeps playing, then speak and confirm it stops.
+6. Disconnect and reconnect. Confirm microphone capture stops after disconnect and no repeated automatic retries occur on errors.
+7. Use **Try sample call**, generate a handoff, refresh while pending, and verify the recovered result and its citations.
 
-    - Browser ↔ Next.js: UI rendering and user input
-    - Next.js ↔ OpenAI: AI requests and streaming responses
-    - Client ↔ Telemetry: Metrics collection and status feedback
+The conversation transcript includes messages and expandable tool details. The agent selector changes the active agent; the event panel helps diagnose requests and responses. Keep diagnostic panels closed for the recording when they are not needed.
 
-2. **Server ↔ Services**:
-    - Next.js ↔ Elasticsearch: Knowledge retrieval
-    - Next.js ↔ Domain APIs: Specialized data access
-    - Telemetry ↔ Observability: Monitoring and analysis
+## Vercel deployment
 
-## Key Features
+Set the required environment variables on the intended Vercel project and environment. Preview and Production settings are separate. `NEXT_PUBLIC_*` settings are included at build time, so updating them requires a new deployment.
 
-1. **Realtime Response**:
+The assessment preview exports OpenTelemetry over HTTP/protobuf to Elastic APM. Configure `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, and `ENABLE_OTEL=true` for the assessment branch. `TELEMETRY_CAPTURE_FULL_CONTENT=true` includes sanitized transcript text on the exported spans. Use public or synthetic conversation material in the preview.
 
-    - Streaming AI responses
-    - Immediate feedback loops
-    - Progressive rendering
+Build and test a preview before promoting it. Verify the project, deployment URL, Git commit, domain alias, and runtime behavior; Vercel **Ready** means the deployment built, not that OpenAI or Elasticsearch requests work. This README describes configuration and validation, not the current deployment or cluster-upgrade status.
 
-2. **Context Awareness**:
+## Extending the agents
 
-    - Persistent conversation state
-    - Knowledge augmentation
-    - Domain-specific understanding
+Agent prompts, tool schemas, and tool implementations live in [`src/app/agentConfigs`](src/app/agentConfigs). Start with [`bioguideAgent.ts`](src/app/agentConfigs/semanticSearch/bioguideAgent.ts). Retrieval routes live under `src/app/api`; the shared search implementation is [`utility.ts`](src/app/api/utility.ts).
 
-3. **Comprehensive Telemetry**:
+The browser connects to OpenAI Realtime or AI Gateway using a short-lived credential. Tool calls run through the matching Next.js retrieval route to Elasticsearch. The handoff flow is approved excerpt → Next.js route → Workflow → Elasticsearch retrieval → AI Gateway generation → reviewed draft.
 
-    - Token usage tracking (including cached tokens)
-    - Performance metrics
-    - Error monitoring
-    - Response quality analysis
 
-4. **Specialized Agents**:
-    - Domain-configured behaviors
-    - Targeted knowledge bases
-    - Use-case optimized responses
 
-## Core Contributors
-
-- Noah MacCallum - [noahmacca](https://x.com/noahmacca)
-- Ilan Bigio - [ibigio](https://github.com/ibigio)
-
-- and now me, since this repo has changed quite a bit
+The responsive conversation shell fills the available viewport height. Conversation and diagnostics scroll independently; the message composer and connection controls remain visible. Logs use a side panel on wide screens and a dedicated view on narrow screens (toggle Logs off to return). Input autofocus is disabled so a phone keyboard only opens when requested.

@@ -14,6 +14,8 @@
 # next.js
 /.next/
 /out/
+/src/app/.well-known/workflow/
+/.workflow-data/
 
 # production
 /build
@@ -29,7 +31,8 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files (can opt-in for committing if needed)
-.env
+.env*
+!.env.example
 
 # vercel
 .vercel
@@ -44,3 +47,7 @@ next-env.d.ts
 script.js
 
 crawler.yaml
+/.swc
+
+# Local session reports (not for GitHub)
+reports/
