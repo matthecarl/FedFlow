@@ -135,6 +135,27 @@ test("disabled password gate strips cached Authorization credentials before hand
     assert.ok(!JSON.stringify([...response.headers]).includes(password))
 })
 
+test("development bypass skips the demo login outside Vercel production", () => {
+    for (const env of [{ DEMO_ACCESS_BYPASS: "true" }, { DEMO_ACCESS_BYPASS: "true", VERCEL_ENV: "preview", DEMO_PASSWORD: password }]) {
+        const { proxy } = gate(env)
+        for (const path of ["/", "/api/session", "/api/session/gateway?agent=IRS", "/api/support/handoffs", "/api/telemetry"]) {
+            const response = proxy(request(path, { origin: "https://demo.example" }, "POST"))
+            assert.equal(response.headers.get("x-middleware-next"), "1", path)
+            assert.equal(response.headers.get("www-authenticate"), null)
+            assertPrivate(response)
+        }
+        assert.equal(proxy(request("/api/session", { origin: "https://attacker.example" }, "POST")).status, 403)
+    }
+})
+
+test("development bypass is ignored on Vercel production and for mistyped values", () => {
+    assert.equal(gate({ DEMO_ACCESS_BYPASS: "true", VERCEL_ENV: "production" }).proxy(request()).status, 503)
+    assert.equal(gate({ DEMO_ACCESS_BYPASS: "true", VERCEL_ENV: "production", DEMO_PASSWORD: password }).proxy(request("/api/session", {}, "POST")).status, 401)
+    for (const value of ["1", "TRUE", "yes", ""]) {
+        assert.equal(gate({ DEMO_ACCESS_BYPASS: value, DEMO_PASSWORD: password }).proxy(request("/api/session", {}, "POST")).status, 401)
+    }
+})
+
 test("background telemetry denies unauthenticated requests without a browser sign-in challenge", () => {
     const { proxy } = gate({ DEMO_PASSWORD: password, DEMO_PASSWORD_ENABLED: "false" })
     const response = proxy(request("/api/telemetry", { origin: "https://demo.example" }, "POST"))

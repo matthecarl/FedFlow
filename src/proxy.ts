@@ -22,7 +22,9 @@ export function proxy(request: NextRequest) {
     const { pathname } = request.nextUrl
     const requiresAccess = pathname.startsWith("/api/support/")
         || /^\/api\/(?:session(?:\/gateway)?|sendEmail|telemetry)\/?$/.test(pathname)
-    if (requiresAccess || process.env.DEMO_PASSWORD_ENABLED !== "false") {
+    // Development switch: skip the demo login entirely, except on Vercel production.
+    const bypass = process.env.DEMO_ACCESS_BYPASS === "true" && process.env.VERCEL_ENV !== "production"
+    if (!bypass && (requiresAccess || process.env.DEMO_PASSWORD_ENABLED !== "false")) {
         const password = process.env.DEMO_PASSWORD
         if (!password || password.trim().length < 16) {
             return new NextResponse("Demo access is not configured.", {
